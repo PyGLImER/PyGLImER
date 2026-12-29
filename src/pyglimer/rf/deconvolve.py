@@ -228,30 +228,11 @@ def multitaper(
         P: np.ndarray, D: np.ndarray, dt: float, tshift: int or float,
         regul: str):
     """
-    Output has to be filtered (Noise appears in high-frequency)!
-    multitaper: takes Ved-Kathrins code and changes inputs to
-    make it run like Helffrich algorithm, minus normalization and with
-    questionable calculation of pre-event noise (have to double check this
-    and compare it to the regular FFT based estimate without any tapers).
+    Estimate a receiver function with overlapping 50 s DPSS windows.
 
-    Findings: when P arrival is not in the center of the window, the
-    amplitudes are not unity at the beginning and decreasing from there on.
-    Instead they peak at the time shift which corresponds to the middle index
-    in the P time window.
-
-    TB  = time bandwidth product (usually between 2 and 4)
-    NT  = number of tapers to use, has to be <= 2*TB-1
-    TB = 4; NT = 7; #choice of TB = 4, NT = 3 is supposed to be optimal
-    t0 = -5; t1 = max(time); # This defines the beginning and end of the lag
-    times for the receiver function
-
-    changed by KS June 2016, added coherence and variance estimate; output
-    RF in time domain (rf), RF in freq. domain (tmpp), and variance of RF
-    (var_rf); can be used as input for multitaper_weighting.m
-    the input "regul" defines which type of regularization is used,
-    regul='fqd' defines frequency dependent regularisation from pre-event
-    noise, regul='con' defines adding a constant value (here maximum of
-    pre-event noise) as regularisation
+    The tapered spectra retain their complex phase until the cross-spectrum
+    is formed. The normalization wavelet uses the source auto-spectrum.
+    Apply the desired low-pass filter to the returned receiver function.
 
     Parameters
     ----------
@@ -264,24 +245,24 @@ def multitaper(
     tshift : float
         Time shift of primary arrival [s].
     regul : str
-        Regularization, either 'fqd' for frequency dependentor 'con' for
+        Regularization, either 'fqd' for frequency dependent or 'con' for
         constant.
 
     Raises
     ------
-    Exception
-        For unknown input.
+    ValueError
+        For an unknown regularization.
 
     Returns
     -------
     rf : np.ndarray
         The receiver function.
     lrf : np.ndarray
-        The source-time wavelet convolved by itself.
-    var_rf : np.ndarray
-        The receiver function's variance.
+        The source wavelet deconvolved by itself.
+    var_rf : None
+        Variance is not estimated.
     tmpp : np.ndarray
-        Receiver function without variance weighting.
+        Complex receiver-function spectrum before the time shift.
 
     """
 
@@ -324,24 +305,16 @@ def multitaper(
     # Start Index
     n = 0
 
-    NUM = np.zeros((NT, len(P)))
-    DEN = np.zeros((NT, len(D)))
-    DUM = np.zeros((NT, len(D)))
+    # Keep the phase until the cross-spectrum has been formed. Taking
+    # real parts here would make positive and negative lags indistinguishable.
+    ESTP = np.zeros((NT, nh), dtype=complex)
+    ESTD = np.zeros_like(ESTP)
+    DEN_noise = np.zeros((NT, nh))
 
-    ESTP = np.zeros((NT, len(P)))
-    ESTD = np.zeros((NT, len(D)))
-
-    # finding frequency dependent regularisation parameter DEN_noise
-    # added: KS 26.06.2016
-    Pn = np.zeros(np.shape(P))
-
-    # Pn(3/dt:(tshift-5)/dt)=P(3/dt:(tshift-5)/dt)
-    Pn[:round((tshift-2)/dt)] = P[:round((tshift-2)/dt)]
-    # pre-event noise: starting 3s after trace start
-    # stop 10s before theoretical start of P
-    # wave to aviod including it
-
-    DEN_noise = np.zeros((NT, len(P)))
+    # End the pre-event noise window two seconds before the arrival.
+    noise_end = max(0, round((tshift - 2) / dt))
+    Pn = np.zeros_like(P)
+    Pn[:noise_end] = P[:noise_end]
 
     # Multitaper
     # SR: problem here is how the loop is done ... there's only a peak
@@ -357,82 +330,34 @@ def multitaper(
             tmp1 = np.fft.fft(np.multiply(E[n, :], P))
             tmp2 = np.fft.fft(np.multiply(E[n, :], D))
 
-            NUM[k, :] = NUM[k, :] + np.multiply(lambdas[k]*tmp1.conj(), tmp2)
-            DEN[k, :] = DEN[k, :] + np.multiply(lambdas[k]*tmp1.conj(), tmp1)
-
             ESTP[k, :] = ESTP[k, :] + lambdas[k]*tmp1
             ESTD[k, :] = ESTD[k, :] + lambdas[k]*tmp2
 
-            # DUM only from D trace (converted wave component) used in
-            # coherence estimate
-            DUM[k, :] = DUM[k, :] + np.multiply(lambdas[k]*tmp2.conj(), tmp2)
-
-            # pre-event noise
-            # always stick to first time window
             tmp1n = np.fft.fft(np.multiply(E[n, :], Pn))
-            DEN_noise[k, :] = DEN_noise[k, :] \
-                + np.multiply(lambdas[k]*tmp1n.conj(), tmp1n)
-            n = n + 1
+            DEN_noise[k, :] += lambdas[k] * np.abs(tmp1n)**2
+            n += 1
 
-    # max_imag_ep = max(abs(np.imag(np.fft.ifft(sum(ESTP)))))
-    # max_imag_ed = max(abs(np.imag(np.fft.ifft(sum(ESTD)))))
-    # ep = np.real(np.fft.ifft(sum(ESTP)));
-    # ed = np.real(np.fft.ifft(sum(ESTD)));
-
-    # Calculate optimal RF with frequency-dependend regularisation
-    freqdep = regul == 'fqd'
-    const = regul == 'con'
-
-    if freqdep:
-        tmpp = np.divide(np.sum(np.multiply(ESTP.conj(), ESTD), axis=0),
-                         np.sum(np.multiply(ESTP.conj(), ESTP), axis=0)
-                         + sum(DEN_noise))*1/dt
-        tmpp_l = np.divide(np.sum(np.multiply(ESTP.conj(), ESTP), axis=0),
-                           np.sum(np.multiply(ESTP.conj(), ESTP), axis=0)
-                           + sum(DEN_noise))*1/dt
-
-        N2 = np.floor(nh/2) + 1
-        for i in range(int(N2)):
-            fac = np.cos(np.pi/2*i/N2)**2
-            tmpp[i] = tmpp[i]*fac
-
-    elif const:
-        # ordinary regularisation with adding only a constant value
-        eps = DEN_noise.real.max() + 1
-        tmpp = np.divide(np.sum(np.multiply(ESTP.conj(), ESTD), axis=0),
-                         np.sum(np.multiply(ESTP.conj(), ESTP)+eps,
-                                axis=0))*1/dt
-        tmpp_l = np.divide(np.sum(np.multiply(ESTP.conj(), ESTD), axis=0),
-                           np.sum(np.multiply(ESTP.conj(), ESTP)+eps,
-                                  axis=0))*1/dt
-
+    cross = np.sum(ESTP.conj() * ESTD, axis=0)
+    power = np.sum(np.abs(ESTP)**2, axis=0)
+    if regul == 'fqd':
+        denominator = power + DEN_noise.sum(axis=0)
+        # Apply the original cosine taper to both signs of frequency.
+        bins = np.abs(np.fft.fftfreq(nh)) * nh
+        taper = np.cos(np.pi / 2 * bins / (nh // 2 + 1))**2
+    elif regul == 'con':
+        # The constant regularizer is added once per taper.
+        denominator = power + NT * (DEN_noise.max() + 1)
+        taper = 1.
     else:
-        raise Exception('Regularization not defined (your input: regul=',
-                        regul, """). Use either "fqd" for frequency-dependent
-                        or "con" for constant value regularization.""")
+        raise ValueError("regul must be 'fqd' or 'con'")
 
-    # RF without variance weighting
-    tmp1 = np.fft.ifft(tmpp).real
-    tmp1_l = np.fft.ifft(tmpp_l).real
-
-    # Interpolate to desired
-    N = len(P)
-    rf = tmp1[N-round(tshift/dt):N]
-    rf = np.append(rf, tmp1[:N-round(tshift/dt)])
-    # Python has to append, whereas in Matlab this here worked:
-    # rf[round(tshift/dt):] = tmp1[:N-round(tshift/dt)]
-
-    lrf = tmp1_l[round(N-tshift/dt):N]
-    lrf = np.append(lrf, tmp1_l[:round(N-tshift/dt)])
-    # lrf[tshift/dt:N] = tmp1_l[:N-tshift/dt]
-
-    ####
-    # Coherence and Variance of RF
-    # added: KS 26.06.2016
-    C_rf = np.divide(NUM, np.sqrt(np.multiply(DUM, DEN)))
-    var_rf = np.zeros(len(C_rf))
-    # for ii in range(len(C_rf)):
-    #     var_rf[ii] = (
-    # (1-abs(C_rf[ii])**2)/((NT-1)*abs(C_rf[ii])**2))*(abs(tmpp[ii])**2)
-    var_rf = None
-    return rf, lrf, var_rf, tmpp
+    scale = np.divide(taper, denominator, out=np.zeros_like(power),
+                      where=denominator > 0) / dt
+    tmpp = cross * scale
+    # Normalization uses the source deconvolved by itself, independently
+    # of the converted component.
+    tmpp_l = power * scale
+    shift = round(tshift / dt)
+    rf = np.roll(np.fft.ifft(tmpp).real, shift)
+    lrf = np.roll(np.fft.ifft(tmpp_l).real, shift)
+    return rf, lrf, None, tmpp
