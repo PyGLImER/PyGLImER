@@ -127,6 +127,11 @@ def plot_cross_section(
     Tuple
         ax, geoax
 
+    Raises
+    ------
+    ValueError
+        If no finite amplitudes have positive illumination along the
+        profile. Partially covered profiles are masked outside coverage.
 
     Notes
     -----
@@ -143,17 +148,30 @@ def plot_cross_section(
         format = outfile.split('.')[-1]
         outfile = '.'.join(outfile.split('.')[:-1])
 
-    set_mpl_params(bold)
     # Get Cross section
     slat, slon, sdists, qlat, qlon, qdists, qz, qillum, qccp, epi_area = \
         ccp.get_profile(lat, lon, ddeg=ddeg)
 
-    # Define norms
-    if vmin is None:
-        vmin = -np.quantile(np.abs(qccp[qccp < 0]), 0.98)
-    if vmax is None:
-        vmax = np.quantile(qccp[qccp > 0], 0.98)
+    # Amplitudes may be zero or cancel even in a well-sampled section.
+    covered = np.isfinite(qillum) & (qillum > 0) & np.isfinite(qccp)
+    if not np.any(covered):
+        raise ValueError("No CCP coverage along the requested profile. "
+                         "Check the waypoints and the extent of the stack.")
+    qccp = np.where(covered, qccp, np.nan)
 
+    # Use the opposite limit for a missing polarity. A fully illuminated
+    # zero section still needs a non-degenerate scale centred on zero.
+    negative, positive = qccp[qccp < 0], qccp[qccp > 0]
+    if vmin is None and negative.size:
+        vmin = np.quantile(negative, 0.02)
+    if vmax is None and positive.size:
+        vmax = np.quantile(positive, 0.98)
+    if vmin is None:
+        vmin = -vmax if vmax is not None else -1.
+    if vmax is None:
+        vmax = -vmin
+
+    set_mpl_params(bold)
     # Norm for the cross section
     if low_clip is None and up_clip is None:
         rfnorm = MidpointNormalize(vmin=vmin, vmax=vmax, midpoint=0.0)

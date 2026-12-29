@@ -320,8 +320,10 @@ class CCPStack(object):
         # imshow
         ccp2D_interpolator = RegularGridInterpolator(
             (qdists, qz), np.where(np.isnan(qccp), 0, qccp))
+        # A NaN neighbour can contaminate an in-range sample even at zero
+        # interpolation weight. Outside the search radius there are no hits.
         ill2D_interpolator = RegularGridInterpolator(
-            (qdists, qz), qill)
+            (qdists, qz), np.where(np.isfinite(qill), qill, 0))
 
         # Where to sample
         qqz = np.arange(np.min(qz), np.max(qz), 1)

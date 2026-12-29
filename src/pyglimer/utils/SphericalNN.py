@@ -216,7 +216,7 @@ class SphericalNN(object):
                         * R_EARTH,
                         qdata, np.nan)
 
-                return data[inds].reshape(shp)
+                return qdata.reshape(shp)
 
         else:
 
